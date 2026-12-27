@@ -1,20 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
+
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Internet -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Camera -->
     <uses-permission android:name="android.permission.CAMERA" />
 
+    <!-- GPS -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
+    <!-- Background GPS -->
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
 
+    <!-- Foreground Service -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
 
+    <!-- Notifications -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Camera Hardware -->
     <uses-feature
         android:name="android.hardware.camera"
         android:required="false" />
@@ -25,6 +33,7 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:supportsRtl="true">
 
+        <!-- Main Application -->
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -36,6 +45,12 @@
 
         </activity>
 
+        <!-- Selfie Camera -->
+        <activity
+            android:name=".SelfieCameraActivity"
+            android:exported="false" />
+
+        <!-- GPS Tracking Service -->
         <service
             android:name=".LocationTrackingService"
             android:exported="false"

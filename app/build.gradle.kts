@@ -27,7 +27,21 @@ android {
 }
 
 dependencies {
+
     implementation("androidx.core:core-ktx:1.13.1")
+
     implementation("androidx.activity:activity-ktx:1.9.2")
+
     implementation("com.google.android.gms:play-services-location:21.3.0")
+
+    // CameraX
+    val cameraxVersion = "1.4.2"
+
+    implementation("androidx.camera:camera-core:$cameraxVersion")
+
+    implementation("androidx.camera:camera-camera2:$cameraxVersion")
+
+    implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
+
+    implementation("androidx.camera:camera-view:$cameraxVersion")
 }
