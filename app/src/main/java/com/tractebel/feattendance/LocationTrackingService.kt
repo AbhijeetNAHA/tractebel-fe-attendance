@@ -13,17 +13,23 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 class LocationTrackingService : Service() {
 
@@ -35,29 +41,39 @@ class LocationTrackingService : Service() {
         const val ACTION_STOP =
             "com.tractebel.feattendance.STOP_TRACKING"
 
-        private const val CHANNEL_ID =
-            "fe_location_tracking"
+        const val EXTRA_ATTENDANCE_ID = "attendance_id"
+
+        private const val CHANNEL_ID = "fe_location_tracking"
 
         private const val NOTIFICATION_ID = 1001
 
+        // 30 seconds for testing.
+        // Restore to 600000L for 10-minute production testing.
         private const val GPS_INTERVAL = 30000L
     }
+
+    private val serviceScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO
+    )
 
     private val fusedLocationClient by lazy {
         LocationServices.getFusedLocationProviderClient(this)
     }
 
+    private val database by lazy {
+        AttendanceDatabase.getDatabase(this)
+    }
+
+    private var attendanceId: String? = null
+
     private var tracking = false
 
     private var locationCallback: LocationCallback? = null
 
-    override fun onBind(intent: Intent?): IBinder? {
-        return null
-    }
+    override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-
         createNotificationChannel()
     }
 
@@ -70,7 +86,34 @@ class LocationTrackingService : Service() {
         when (intent?.action) {
 
             ACTION_START -> {
-                startTracking()
+
+                val requestedId = intent.getStringExtra(
+                    EXTRA_ATTENDANCE_ID
+                )
+
+                if (requestedId.isNullOrBlank()) {
+
+                    Log.e(
+                        "FE_GPS",
+                        "Missing attendance ID"
+                    )
+
+                    if (!tracking) stopSelf()
+
+                } else if (tracking) {
+
+                    if (attendanceId != requestedId) {
+                        Log.e(
+                            "FE_GPS",
+                            "Another attendance session is active"
+                        )
+                    }
+
+                } else {
+
+                    attendanceId = requestedId
+                    startTracking()
+                }
             }
 
             ACTION_STOP -> {
@@ -81,16 +124,28 @@ class LocationTrackingService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun hasLocationPermission(): Boolean {
+
+        val fine = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val coarse = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        return fine || coarse
+    }
+
     private fun startTracking() {
 
         if (tracking) return
 
         if (!hasLocationPermission()) {
 
-            Log.e(
-                "FE_GPS",
-                "Location permission not granted"
-            )
+            Log.e("FE_GPS", "Location permission missing")
 
             stopSelf()
             return
@@ -122,30 +177,11 @@ class LocationTrackingService : Service() {
 
         } catch (e: Exception) {
 
-            Log.e(
-                "FE_GPS",
-                "Unable to start tracking",
-                e
-            )
+            Log.e("FE_GPS", "GPS start failed", e)
 
             tracking = false
             stopSelf()
         }
-    }
-
-    private fun hasLocationPermission(): Boolean {
-
-        val fine = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-
-        val coarse = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-
-        return fine || coarse
     }
 
     private fun requestLocationUpdates() {
@@ -163,7 +199,7 @@ class LocationTrackingService : Service() {
                 result: LocationResult
             ) {
 
-                for (location in result.locations) {
+                result.locations.forEach { location ->
 
                     saveLocation(location)
                 }
@@ -183,12 +219,12 @@ class LocationTrackingService : Service() {
                 request,
                 callback,
                 Looper.getMainLooper()
-            ).addOnFailureListener { exception ->
+            ).addOnFailureListener { error ->
 
                 Log.e(
                     "FE_GPS",
                     "Location updates failed",
-                    exception
+                    error
                 )
 
                 stopTracking()
@@ -196,11 +232,7 @@ class LocationTrackingService : Service() {
 
         } catch (e: SecurityException) {
 
-            Log.e(
-                "FE_GPS",
-                "Location permission error",
-                e
-            )
+            Log.e("FE_GPS", "Permission error", e)
 
             stopTracking()
         }
@@ -208,54 +240,46 @@ class LocationTrackingService : Service() {
 
     private fun saveLocation(location: Location) {
 
-        try {
+        val sessionId = attendanceId ?: return
 
-            val file = File(
-                filesDir,
-                "fe_gps_history.csv"
-            )
+        val mock = if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        ) {
+            location.isMock
+        } else {
+            @Suppress("DEPRECATION")
+            location.isFromMockProvider
+        }
 
-            if (!file.exists()) {
+        val record = GPSLocationEntity(
+            attendanceId = sessionId,
+            timestamp = location.time,
+            latitude = location.latitude,
+            longitude = location.longitude,
+            accuracy = location.accuracy,
+            isMockLocation = mock
+        )
 
-                file.appendText(
-                    "timestamp,latitude,longitude,accuracy,mock\n"
+        serviceScope.launch {
+
+            try {
+
+                database.gpsLocationDao()
+                    .insertLocation(record)
+
+                Log.d(
+                    "FE_GPS",
+                    "GPS saved for attendance $sessionId"
+                )
+
+            } catch (e: Exception) {
+
+                Log.e(
+                    "FE_GPS",
+                    "Unable to save GPS in Room",
+                    e
                 )
             }
-
-            val timestamp = SimpleDateFormat(
-                "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
-                Locale.US
-            ).format(Date(location.time))
-
-            val mockLocation =
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    location.isMock
-                } else {
-                    @Suppress("DEPRECATION")
-                    location.isFromMockProvider
-                }
-
-            val record =
-                "$timestamp," +
-                "${location.latitude}," +
-                "${location.longitude}," +
-                "${location.accuracy}," +
-                "$mockLocation\n"
-
-            file.appendText(record)
-
-            Log.d(
-                "FE_GPS",
-                "Location saved locally"
-            )
-
-        } catch (e: Exception) {
-
-            Log.e(
-                "FE_GPS",
-                "Unable to save GPS record",
-                e
-            )
         }
     }
 
@@ -270,7 +294,7 @@ class LocationTrackingService : Service() {
             )
 
             channel.description =
-                "GPS tracking during attendance"
+                "Location tracking during attendance"
 
             val manager = getSystemService(
                 NotificationManager::class.java
@@ -287,9 +311,7 @@ class LocationTrackingService : Service() {
             CHANNEL_ID
         )
             .setContentTitle("TRACTEBEL FE Attendance")
-            .setContentText(
-                "GPS tracking is active during attendance"
-            )
+            .setContentText("GPS tracking is active")
             .setSmallIcon(
                 android.R.drawable.ic_menu_mylocation
             )
@@ -312,6 +334,7 @@ class LocationTrackingService : Service() {
         }
 
         locationCallback = null
+        attendanceId = null
 
         stopForeground(STOP_FOREGROUND_REMOVE)
 
@@ -328,7 +351,8 @@ class LocationTrackingService : Service() {
         }
 
         locationCallback = null
-        tracking = false
+
+        serviceScope.cancel()
 
         super.onDestroy()
     }

@@ -38,7 +38,9 @@ android {
 
 dependencies {
 
-    // Android Core
+    // =====================================
+    // ANDROID CORE
+    // =====================================
 
     implementation(
         "androidx.core:core-ktx:1.13.1"
@@ -48,13 +50,17 @@ dependencies {
         "androidx.activity:activity-ktx:1.9.2"
     )
 
-    // GPS Location
+    // =====================================
+    // GPS LOCATION TRACKING
+    // =====================================
 
     implementation(
         "com.google.android.gms:play-services-location:21.3.0"
     )
 
-    // CameraX
+    // =====================================
+    // CAMERAX - LIVE SELFIE CAPTURE
+    // =====================================
 
     val cameraxVersion = "1.4.2"
 
@@ -74,7 +80,9 @@ dependencies {
         "androidx.camera:camera-view:$cameraxVersion"
     )
 
-    // Room Database
+    // =====================================
+    // ROOM DATABASE - OFFLINE STORAGE
+    // =====================================
 
     val roomVersion = "2.6.1"
 
@@ -88,5 +96,15 @@ dependencies {
 
     kapt(
         "androidx.room:room-compiler:$roomVersion"
+    )
+
+    // =====================================
+    // WORKMANAGER - OFFLINE SYNC
+    // =====================================
+
+    val workVersion = "2.9.1"
+
+    implementation(
+        "androidx.work:work-runtime-ktx:$workVersion"
     )
 }

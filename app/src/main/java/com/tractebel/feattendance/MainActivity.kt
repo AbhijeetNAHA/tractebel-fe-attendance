@@ -8,24 +8,41 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
+
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
 import java.io.File
+import java.text.DateFormat
+import java.util.Date
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
 
     private var projectCode = ""
     private var selectedFE = ""
-    private var demoCheckedIn = false
+
+    private var activeAttendance: AttendanceEntity? = null
+
     private var pendingAction = ""
+    private var busy = false
+
+    private val database by lazy {
+        AttendanceDatabase.getDatabase(this)
+    }
+
+    // DEMO DATA ONLY
 
     private val demoProjects = mapOf(
         "DEMO001" to listOf(
@@ -41,7 +58,7 @@ class MainActivity : ComponentActivity() {
         )
     )
 
-    // LOCATION PERMISSIONS
+    // LOCATION PERMISSION
 
     private val locationPermissionLauncher =
         registerForActivityResult(
@@ -57,14 +74,16 @@ class MainActivity : ComponentActivity() {
             ] == true
 
             if (fine || coarse) {
-                openSelfieCamera()
+                if (pendingAction == "CHECK_IN") {
+                    openSelfieCamera()
+                }
             } else {
                 pendingAction = ""
-                showMessage("Location permission is required")
+                showMessage("Location permission required")
             }
         }
 
-    // SELFIE CAMERA RESULT
+    // SELFIE RESULT
 
     private val selfieLauncher =
         registerForActivityResult(
@@ -86,59 +105,90 @@ class MainActivity : ComponentActivity() {
                 return@registerForActivityResult
             }
 
-            try {
-                val photo = File(path).canonicalFile
-                val cache = cacheDir.canonicalFile
+            if (busy) return@registerForActivityResult
 
-                val valid =
-                    photo.parentFile == cache &&
-                    photo.name.startsWith("FE_SELFIE_") &&
-                    photo.extension.equals("jpg", true) &&
-                    photo.isFile &&
-                    photo.length() > 0L
+            val action = pendingAction
+            pendingAction = ""
+            busy = true
 
-                if (!valid) {
-                    pendingAction = ""
-                    showMessage("Invalid selfie")
-                    return@registerForActivityResult
+            lifecycleScope.launch {
+
+                try {
+
+                    val savedPath = withContext(Dispatchers.IO) {
+                        preserveSelfie(path)
+                    }
+
+                    when (action) {
+
+                        "CHECK_IN" -> performCheckIn(savedPath)
+
+                        "CHECK_OUT" -> performCheckOut(savedPath)
+
+                        else -> {
+                            withContext(Dispatchers.IO) {
+                                File(savedPath).delete()
+                            }
+                        }
+                    }
+
+                } catch (e: Exception) {
+
+                    showMessage(
+                        "Attendance error: ${e.message}"
+                    )
+
+                } finally {
+                    busy = false
                 }
-
-                // Demo only: photograph is not retained.
-                photo.delete()
-
-                when (pendingAction) {
-                    "CHECK_IN" -> performCheckIn()
-                    "CHECK_OUT" -> performCheckOut()
-                }
-
-                pendingAction = ""
-
-            } catch (e: Exception) {
-                pendingAction = ""
-                showMessage("Selfie processing failed")
             }
         }
 
+    // APPLICATION START
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        showLoginScreen()
+        restoreAttendance()
     }
 
-    // DESIGN HELPERS
+    // RESTORE ATTENDANCE
+
+    private fun restoreAttendance() {
+
+        lifecycleScope.launch {
+
+            try {
+
+                val attendance = withContext(Dispatchers.IO) {
+                    database.attendanceDao()
+                        .getActiveAttendance()
+                }
+
+                activeAttendance = attendance
+
+                if (attendance != null) {
+
+                    projectCode = attendance.projectCode
+                    selectedFE = attendance.feName
+
+                    showAttendanceDashboard()
+
+                } else {
+                    showLoginScreen()
+                }
+
+            } catch (e: Exception) {
+
+                showMessage("Unable to restore attendance")
+                showLoginScreen()
+            }
+        }
+    }
+
+    // UI HELPERS
 
     private fun dp(value: Int): Int {
         return AppStyle.dp(this, value)
-    }
-
-    private fun rounded(
-        color: Int,
-        radius: Int = 14
-    ): GradientDrawable {
-        return AppStyle.roundedBackground(
-            this,
-            color,
-            radius
-        )
     }
 
     private fun createLayout(): LinearLayout {
@@ -146,7 +196,13 @@ class MainActivity : ComponentActivity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(AppStyle.BACKGROUND)
-            setPadding(dp(18), dp(16), dp(18), dp(28))
+
+            setPadding(
+                dp(18),
+                dp(16),
+                dp(18),
+                dp(28)
+            )
         }
     }
 
@@ -161,58 +217,11 @@ class MainActivity : ComponentActivity() {
         setContentView(scroll)
     }
 
-    private fun addHeader(
-        layout: LinearLayout,
-        heading: String,
-        subtitle: String
-    ) {
-
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(AppStyle.NAVY, 20)
-            setPadding(
-                dp(22),
-                dp(25),
-                dp(22),
-                dp(25)
-            )
-        }
-
-        val brand = TextView(this).apply {
-            text = "TRACTEBEL"
-            textSize = 14f
-            letterSpacing = 0.15f
-            setTextColor(Color.WHITE)
-            typeface = Typeface.DEFAULT_BOLD
-        }
-
-        val title = TextView(this).apply {
-            text = heading
-            textSize = 25f
-            setTextColor(Color.WHITE)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(12), 0, dp(6))
-        }
-
-        val description = TextView(this).apply {
-            text = subtitle
-            textSize = 14f
-            setTextColor(Color.rgb(210, 225, 245))
-        }
-
-        header.addView(brand)
-        header.addView(title)
-        header.addView(description)
-
-        layout.addView(header)
-
-        addSpace(layout, 18)
-    }
-
     private fun addSpace(
         layout: LinearLayout,
-        height: Int
+        height: Int = 14
     ) {
+
         layout.addView(
             View(this),
             LinearLayout.LayoutParams(
@@ -222,17 +231,75 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private fun addHeader(
+        layout: LinearLayout,
+        heading: String,
+        subtitle: String
+    ) {
+
+        val header = LinearLayout(this).apply {
+
+            orientation = LinearLayout.VERTICAL
+
+            background = AppStyle.roundedBackground(
+                this@MainActivity,
+                AppStyle.NAVY,
+                20
+            )
+
+            setPadding(
+                dp(22),
+                dp(24),
+                dp(22),
+                dp(24)
+            )
+        }
+
+        header.addView(TextView(this).apply {
+            text = "TRACTEBEL"
+            textSize = 14f
+            letterSpacing = 0.15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        })
+
+        header.addView(TextView(this).apply {
+            text = heading
+            textSize = 25f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(0, dp(10), 0, dp(6))
+        })
+
+        header.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 14f
+            setTextColor(Color.rgb(210, 225, 245))
+        })
+
+        layout.addView(header)
+        addSpace(layout, 18)
+    }
+
     private fun createCard(): LinearLayout {
 
         return LinearLayout(this).apply {
+
             orientation = LinearLayout.VERTICAL
-            background = rounded(Color.WHITE, 18)
+
+            background = AppStyle.roundedBackground(
+                this@MainActivity,
+                Color.WHITE,
+                18
+            )
+
             elevation = dp(3).toFloat()
+
             setPadding(
                 dp(18),
-                dp(20),
                 dp(18),
-                dp(20)
+                dp(18),
+                dp(18)
             )
         }
     }
@@ -253,34 +320,34 @@ class MainActivity : ComponentActivity() {
         addSpace(layout, 16)
     }
 
-    private fun label(text: String): TextView {
+    private fun label(textValue: String): TextView {
 
         return TextView(this).apply {
-            this.text = text
+            text = textValue
             textSize = 14f
             setTextColor(AppStyle.MUTED)
-            setPadding(0, dp(8), 0, dp(6))
+            setPadding(0, dp(7), 0, dp(5))
         }
     }
 
-    private fun value(text: String): TextView {
+    private fun value(textValue: String): TextView {
 
         return TextView(this).apply {
-            this.text = text
+            text = textValue
             textSize = 17f
-            setTextColor(AppStyle.TEXT)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, 0, 0, dp(10))
+            setTextColor(AppStyle.TEXT)
+            setPadding(0, 0, 0, dp(9))
         }
     }
 
     private fun styledButton(
-        text: String,
+        title: String,
         color: Int
     ): Button {
 
         return Button(this).apply {
-            this.text = text
+            text = title
             AppStyle.styleButton(this, color)
         }
     }
@@ -295,23 +362,30 @@ class MainActivity : ComponentActivity() {
             dp(56)
         )
 
-        params.bottomMargin = dp(12)
+        params.bottomMargin = dp(10)
 
         layout.addView(button, params)
     }
 
-    private fun styledInput(hintText: String): EditText {
+    private fun styledInput(
+        hintText: String
+    ): EditText {
 
         return EditText(this).apply {
+
             hint = hintText
             textSize = 16f
+            setSingleLine(true)
+
             setTextColor(AppStyle.TEXT)
             setHintTextColor(AppStyle.MUTED)
-            setSingleLine(true)
-            background = rounded(
+
+            background = AppStyle.roundedBackground(
+                this@MainActivity,
                 Color.rgb(242, 246, 251),
                 12
             )
+
             setPadding(
                 dp(15),
                 dp(12),
@@ -366,14 +440,9 @@ class MainActivity : ComponentActivity() {
         addButton(card, continueButton)
         addCard(layout, card)
 
-        val note = TextView(this).apply {
-            text = "DEMO MODE\nTest projects: DEMO001 / DEMO002"
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setTextColor(AppStyle.MUTED)
-        }
-
-        layout.addView(note)
+        layout.addView(
+            label("DEMO MODE: DEMO001 or DEMO002")
+        )
 
         display(layout)
 
@@ -387,9 +456,7 @@ class MainActivity : ComponentActivity() {
             val password = passwordInput.text.toString()
 
             if (code.isEmpty() || password.isEmpty()) {
-                showMessage(
-                    "Enter Project Code and Password"
-                )
+                showMessage("Enter project credentials")
                 return@setOnClickListener
             }
 
@@ -398,7 +465,8 @@ class MainActivity : ComponentActivity() {
                 return@setOnClickListener
             }
 
-            // Demo only: password is not authenticated.
+            // Demo password is not authenticated.
+
             projectCode = code
             selectedFE = ""
 
@@ -406,7 +474,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // FIELD ENGINEER SELECTION
+    // FE SELECTION
 
     private fun showFESelectionScreen() {
 
@@ -415,14 +483,13 @@ class MainActivity : ComponentActivity() {
         addHeader(
             layout,
             "Select Engineer",
-            "Choose your assigned Field Engineer profile"
+            "Choose your Field Engineer profile"
         )
 
         val card = createCard()
 
         card.addView(label("PROJECT CODE"))
         card.addView(value(projectCode))
-
         card.addView(label("FIELD ENGINEER"))
 
         val names = demoProjects[projectCode] ?: return
@@ -440,7 +507,6 @@ class MainActivity : ComponentActivity() {
         )
 
         spinner.adapter = adapter
-
         card.addView(spinner)
 
         addSpace(card, 24)
@@ -458,7 +524,6 @@ class MainActivity : ComponentActivity() {
         )
 
         addButton(card, backButton)
-
         addCard(layout, card)
 
         display(layout)
@@ -466,12 +531,11 @@ class MainActivity : ComponentActivity() {
         continueButton.setOnClickListener {
 
             if (spinner.selectedItemPosition == 0) {
-                showMessage("Please select your name")
+                showMessage("Select your name")
                 return@setOnClickListener
             }
 
             selectedFE = spinner.selectedItem.toString()
-
             showAttendanceDashboard()
         }
 
@@ -492,13 +556,9 @@ class MainActivity : ComponentActivity() {
             "Field Engineer Dashboard"
         )
 
-        // EMPLOYEE DETAILS
-
         val employeeCard = createCard()
 
-        employeeCard.addView(
-            value("Employee Information")
-        )
+        employeeCard.addView(value("Employee Information"))
 
         employeeCard.addView(label("FIELD ENGINEER"))
         employeeCard.addView(value(selectedFE))
@@ -508,71 +568,110 @@ class MainActivity : ComponentActivity() {
 
         addCard(layout, employeeCard)
 
+        val checkedIn = activeAttendance != null
+
         // ATTENDANCE STATUS
 
         val statusCard = createCard()
 
-        statusCard.addView(
-            value("Attendance Status")
-        )
+        statusCard.addView(value("Attendance Status"))
 
         val status = TextView(this).apply {
 
-            text = if (demoCheckedIn) {
-                "● DEMO CHECKED IN"
+            text = if (checkedIn) {
+                "● CHECKED IN"
             } else {
                 "● NOT CHECKED IN"
             }
 
             textSize = 18f
-
             typeface = Typeface.DEFAULT_BOLD
 
             setTextColor(
-                if (demoCheckedIn) {
+                if (checkedIn) {
                     AppStyle.GREEN
                 } else {
                     AppStyle.RED
                 }
             )
-
-            setPadding(0, dp(12), 0, dp(12))
         }
 
         statusCard.addView(status)
 
-        statusCard.addView(
+        if (checkedIn) {
+
+            val attendance = activeAttendance!!
+
+            val time = DateFormat.getDateTimeInstance()
+                .format(Date(attendance.checkInTime))
+
+            statusCard.addView(
+                label("Check-In: $time")
+            )
+
+            statusCard.addView(
+                label(
+                    "Attendance saved locally. GPS service status is not independently verified."
+                )
+            )
+        }
+
+        addCard(layout, statusCard)
+
+        // OFFLINE SYNCHRONIZATION STATUS
+
+        val syncCard = createCard()
+
+        syncCard.addView(
+            value("Cloud Synchronization")
+        )
+
+        val syncStatus = label(
+            "Checking pending records..."
+        )
+
+        syncCard.addView(syncStatus)
+
+        syncCard.addView(
             label(
-                if (demoCheckedIn) {
-                    "GPS tracking start requested"
-                } else {
-                    "GPS tracking not started"
-                }
+                "Cloud upload is not configured. " +
+                "Records remain on this device."
             )
         )
 
-        addCard(layout, statusCard)
+        val refreshButton = styledButton(
+            "REFRESH SYNC STATUS",
+            AppStyle.NAVY
+        )
+
+        addButton(syncCard, refreshButton)
+
+        addCard(layout, syncCard)
+
+        refreshButton.setOnClickListener {
+            loadSyncStatus(syncStatus)
+        }
+
+        loadSyncStatus(syncStatus)
 
         // ATTENDANCE ACTIONS
 
         val actionCard = createCard()
 
-        actionCard.addView(
-            value("Attendance Actions")
-        )
+        actionCard.addView(value("Attendance Actions"))
 
         val checkInButton = styledButton(
             "CHECK-IN + SELFIE",
             AppStyle.GREEN
         ).apply {
-            isEnabled = !demoCheckedIn
+            isEnabled = !checkedIn
         }
 
         val checkOutButton = styledButton(
             "CHECK-OUT + SELFIE",
             AppStyle.RED
         ).apply {
-            isEnabled = demoCheckedIn
+            isEnabled = checkedIn
         }
 
         addButton(actionCard, checkInButton)
@@ -586,22 +685,14 @@ class MainActivity : ComponentActivity() {
             (applicationInfo.flags and
                 ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
-        if (isDebugBuild) {
+        if (isDebugBuild && checkedIn) {
 
             val gpsCard = createCard()
 
-            gpsCard.addView(
-                value("GPS Testing")
-            )
-
-            gpsCard.addView(
-                label(
-                    "View locally recorded GPS coordinates"
-                )
-            )
+            gpsCard.addView(value("GPS Testing"))
 
             val gpsButton = styledButton(
-                "VIEW GPS HISTORY",
+                "VIEW SESSION GPS HISTORY",
                 AppStyle.NAVY
             )
 
@@ -614,27 +705,33 @@ class MainActivity : ComponentActivity() {
             addCard(layout, gpsCard)
         }
 
-        val logoutButton = styledButton(
-            "BACK TO LOGIN",
-            AppStyle.NAVY
-        ).apply {
-            isEnabled = !demoCheckedIn
+        if (!checkedIn) {
+
+            val backButton = styledButton(
+                "BACK TO LOGIN",
+                AppStyle.NAVY
+            )
+
+            addButton(layout, backButton)
+
+            backButton.setOnClickListener {
+                projectCode = ""
+                selectedFE = ""
+                showLoginScreen()
+            }
         }
 
-        addButton(layout, logoutButton)
-
-        val note = TextView(this).apply {
-            text = "DEMO MODE • No SharePoint upload"
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setTextColor(AppStyle.MUTED)
-        }
-
-        layout.addView(note)
+        layout.addView(
+            label("DEMO MODE: No SharePoint upload.")
+        )
 
         display(layout)
 
         checkInButton.setOnClickListener {
+
+            if (busy || activeAttendance != null) {
+                return@setOnClickListener
+            }
 
             pendingAction = "CHECK_IN"
 
@@ -643,17 +740,49 @@ class MainActivity : ComponentActivity() {
 
         checkOutButton.setOnClickListener {
 
+            if (busy || activeAttendance == null) {
+                return@setOnClickListener
+            }
+
             pendingAction = "CHECK_OUT"
 
             openSelfieCamera()
         }
+    }
 
-        logoutButton.setOnClickListener {
+    // READ PENDING SYNC COUNTS
 
-            projectCode = ""
-            selectedFE = ""
+    private fun loadSyncStatus(statusView: TextView) {
 
-            showLoginScreen()
+        lifecycleScope.launch {
+
+            try {
+
+                val counts = withContext(Dispatchers.IO) {
+
+                    val attendanceCount =
+                        database.attendanceDao()
+                            .getPendingAttendance()
+                            .size
+
+                    val gpsCount =
+                        database.gpsLocationDao()
+                            .getPendingLocations()
+                            .size
+
+                    Pair(attendanceCount, gpsCount)
+                }
+
+                statusView.text =
+                    "Status: PENDING / CLOUD NOT CONFIGURED\n" +
+                    "Attendance records: ${counts.first}\n" +
+                    "GPS records: ${counts.second}"
+
+            } catch (e: Exception) {
+
+                statusView.text =
+                    "Unable to read synchronization status"
+            }
         }
     }
 
@@ -691,62 +820,198 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // CAMERA
+    // SELFIE CAMERA
 
     private fun openSelfieCamera() {
 
-        val intent = Intent(
-            this,
-            SelfieCameraActivity::class.java
+        selfieLauncher.launch(
+            Intent(
+                this,
+                SelfieCameraActivity::class.java
+            )
+        )
+    }
+
+    // PRESERVE SELFIE
+
+    private fun preserveSelfie(path: String): String {
+
+        val source = File(path).canonicalFile
+        val cache = cacheDir.canonicalFile
+
+        require(
+            source.parentFile == cache &&
+            source.name.startsWith("FE_SELFIE_") &&
+            source.extension.equals("jpg", true) &&
+            source.isFile &&
+            source.length() > 0L
+        ) {
+            "Invalid selfie file"
+        }
+
+        val photoDirectory = File(
+            filesDir,
+            "attendance_photos"
         )
 
-        selfieLauncher.launch(intent)
+        check(
+            photoDirectory.isDirectory ||
+            photoDirectory.mkdirs()
+        ) {
+            "Unable to create photo directory"
+        }
+
+        val destination = File(
+            photoDirectory,
+            "${UUID.randomUUID()}.jpg"
+        )
+
+        source.copyTo(destination)
+        source.delete()
+
+        return destination.absolutePath
     }
 
     // CHECK-IN
 
-    private fun performCheckIn() {
+    private suspend fun performCheckIn(
+        selfiePath: String
+    ) {
 
         if (!hasLocationPermission()) {
+
+            withContext(Dispatchers.IO) {
+                File(selfiePath).delete()
+            }
+
             showMessage("Location permission required")
             return
         }
 
-        try {
+        val existing = withContext(Dispatchers.IO) {
+            database.attendanceDao()
+                .getActiveAttendance()
+        }
 
-            val intent = Intent(
-                this,
-                LocationTrackingService::class.java
-            ).apply {
-                action = LocationTrackingService.ACTION_START
+        if (existing != null) {
+
+            withContext(Dispatchers.IO) {
+                File(selfiePath).delete()
             }
+
+            activeAttendance = existing
+            projectCode = existing.projectCode
+            selectedFE = existing.feName
+
+            showMessage("Attendance already active")
+            showAttendanceDashboard()
+            return
+        }
+
+        val attendance = AttendanceEntity(
+
+            attendanceId = UUID.randomUUID().toString(),
+
+            projectCode = projectCode,
+
+            feName = selectedFE,
+
+            checkInTime = System.currentTimeMillis(),
+
+            checkInSelfiePath = selfiePath
+        )
+
+        withContext(Dispatchers.IO) {
+
+            database.attendanceDao()
+                .insertAttendance(attendance)
+        }
+
+        activeAttendance = attendance
+
+        // SCHEDULE OFFLINE SYNCHRONIZATION
+
+        OfflineSyncManager.scheduleSync(this)
+
+        // START GPS
+
+        val intent = Intent(
+            this,
+            LocationTrackingService::class.java
+        ).apply {
+
+            action = LocationTrackingService.ACTION_START
+
+            putExtra(
+                LocationTrackingService.EXTRA_ATTENDANCE_ID,
+                attendance.attendanceId
+            )
+        }
+
+        try {
 
             ContextCompat.startForegroundService(
                 this,
                 intent
             )
 
-            demoCheckedIn = true
-
             showMessage(
-                "Demo Check-In: GPS start requested"
+                "Check-In saved. GPS start requested."
             )
-
-            showAttendanceDashboard()
 
         } catch (e: Exception) {
 
-            demoCheckedIn = false
-
             showMessage(
-                "Unable to start GPS: ${e.message}"
+                "Check-In saved, GPS start failed: ${e.message}"
             )
         }
+
+        showAttendanceDashboard()
     }
 
     // CHECK-OUT
 
-    private fun performCheckOut() {
+    private suspend fun performCheckOut(
+        selfiePath: String
+    ) {
+
+        val attendance = activeAttendance
+
+        if (attendance == null) {
+
+            withContext(Dispatchers.IO) {
+                File(selfiePath).delete()
+            }
+
+            showMessage("No active attendance")
+            return
+        }
+
+        val updated = withContext(Dispatchers.IO) {
+
+            database.attendanceDao()
+                .completeAttendance(
+                    attendanceId = attendance.attendanceId,
+                    checkOutTime = System.currentTimeMillis(),
+                    selfiePath = selfiePath
+                )
+        }
+
+        if (updated == 0) {
+
+            withContext(Dispatchers.IO) {
+                File(selfiePath).delete()
+            }
+
+            showMessage("Unable to complete attendance")
+            return
+        }
+
+        // SCHEDULE OFFLINE SYNCHRONIZATION
+
+        OfflineSyncManager.scheduleSync(this)
+
+        // STOP GPS
 
         val intent = Intent(
             this,
@@ -769,9 +1034,9 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        demoCheckedIn = false
+        activeAttendance = null
 
-        showMessage("Demo Check-Out completed")
+        showMessage("Check-Out saved locally")
 
         showAttendanceDashboard()
     }
@@ -780,122 +1045,92 @@ class MainActivity : ComponentActivity() {
 
     private fun showGPSHistory() {
 
-        val file = File(
-            filesDir,
-            "fe_gps_history.csv"
-        )
+        val attendance = activeAttendance ?: return
 
-        if (!file.exists()) {
+        lifecycleScope.launch {
 
-            AlertDialog.Builder(this)
-                .setTitle("GPS History")
-                .setMessage("No GPS records found yet.")
-                .setPositiveButton("CLOSE", null)
-                .show()
+            try {
 
-            return
-        }
+                val records = withContext(Dispatchers.IO) {
 
-        try {
+                    database.gpsLocationDao()
+                        .getLocationsForAttendance(
+                            attendance.attendanceId
+                        )
+                }
 
-            val lines = file.readLines()
-                .filter { it.isNotBlank() }
+                val latest = records.lastOrNull()
 
-            val records = lines.drop(1)
+                val message = buildString {
 
-            val total = records.size
+                    appendLine(
+                        "Total GPS Records: ${records.size}"
+                    )
 
-            val latest = records.lastOrNull()
+                    appendLine()
 
-            val recent = records
-                .takeLast(10)
-                .asReversed()
+                    if (latest != null) {
 
-            val message = buildString {
+                        val time = DateFormat.getDateTimeInstance()
+                            .format(Date(latest.timestamp))
 
-                appendLine("TOTAL GPS RECORDS: $total")
-                appendLine()
-
-                appendLine("LATEST GPS RECORD:")
-
-                if (latest != null) {
-
-                    val fields = latest.split(",")
-
-                    if (fields.size >= 5) {
+                        appendLine("Latest Timestamp: $time")
 
                         appendLine(
-                            "Timestamp: ${fields[0]}"
+                            "Latitude: ${latest.latitude}"
                         )
 
                         appendLine(
-                            "Latitude: ${fields[1]}"
+                            "Longitude: ${latest.longitude}"
                         )
 
                         appendLine(
-                            "Longitude: ${fields[2]}"
+                            "Accuracy: ${latest.accuracy} metres"
                         )
 
                         appendLine(
-                            "Accuracy: ${fields[3]} metres"
-                        )
-
-                        appendLine(
-                            "Mock Location: ${fields[4]}"
+                            "Mock Location: ${latest.isMockLocation}"
                         )
 
                     } else {
 
-                        appendLine(latest)
+                        appendLine("No GPS records yet.")
                     }
 
-                } else {
-
-                    appendLine("No records")
-                }
-
-                appendLine()
-                appendLine("LAST 10 GPS RECORDS:")
-                appendLine()
-
-                recent.forEachIndexed { index, record ->
-
-                    appendLine("${index + 1}. $record")
                     appendLine()
+                    appendLine("LAST 10 GPS RECORDS")
+                    appendLine()
+
+                    records.takeLast(10)
+                        .asReversed()
+                        .forEach { location ->
+
+                            val time = DateFormat.getTimeInstance()
+                                .format(Date(location.timestamp))
+
+                            appendLine(
+                                "$time: ${location.latitude}, " +
+                                "${location.longitude}"
+                            )
+
+                            appendLine()
+                        }
                 }
+
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("GPS HISTORY - TEST ONLY")
+                    .setMessage(message)
+                    .setPositiveButton("CLOSE", null)
+                    .show()
+
+            } catch (e: Exception) {
+
+                showMessage("Unable to load GPS history")
             }
-
-            val scroll = ScrollView(this)
-
-            val textView = TextView(this).apply {
-
-                text = message
-
-                textSize = 14f
-
-                setTextColor(AppStyle.TEXT)
-
-                setPadding(
-                    dp(20),
-                    dp(15),
-                    dp(20),
-                    dp(15)
-                )
-            }
-
-            scroll.addView(textView)
-
-            AlertDialog.Builder(this)
-                .setTitle("GPS HISTORY - TEST ONLY")
-                .setView(scroll)
-                .setPositiveButton("CLOSE", null)
-                .show()
-
-        } catch (e: Exception) {
-
-            showMessage("Unable to read GPS history")
         }
     }
+
+    // MESSAGE
 
     private fun showMessage(message: String) {
 
